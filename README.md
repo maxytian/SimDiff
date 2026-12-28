@@ -1,0 +1,51 @@
+# SimDiff
+
+**SimDiff** is an engine-agnostic **Sim2Real & Sim2Sim Interactive Verifier, 3-Channel Gap Attribution, and Auto-SysID Toolkit** built around the standardized `SimDiff Trace v1` contract (`meta.json` + `telemetry.parquet` + `rgb.mp4`).
+
+> **Positioning**: Inspired by Google's `mjlab` philosophy—zero bespoke C++ simulator lock-in, single-file reproducible telemetry bundles, and instant zero-hardware CLI diagnostics (`simdiff demo`).
+
+## Core Capabilities (v0.1.0 — Week 1 Foundation)
+
+1. **`SimDiff Trace v1` Contract & Strict Schema Validator (`simdiff.schema`)**
+   - Engine-agnostic telemetry verification across MuJoCo, Isaac Lab, and physical hardware (e.g., Seeed B601-RS + Orbbec Gemini 2).
+   - Enforces required PyArrow/Parquet columns (`step_idx`, `timestamp_s`, `q_cmd`, `q_obs`, `qd_obs`, `ee_pose`, `gripper_cmd`, `gripper_obs`, `contact_force_n`, `shadow_blocked`, optional `obj_pose_gt`), `4x4` OpenCV camera extrinsics (`T_B_C`), and video stream presence.
+2. **Three-Channel Sim2Real / Sim2Sim Gap Attribution (`simdiff.diagnostics`)**
+   - **Channel 1 — Temporal & Action Latency**: Sub-sample parabolic cross-correlation between `qd_obs` trajectories to estimate relative lag in milliseconds (`relative_delay_ms`, positive when `cand` lags `ref`) plus stiction deadzone drift.
+   - **Channel 2 — Kinematics, Dynamics & Contact Mechanics**: Per-joint RMSE, joint peak overshoot ratio, Cartesian TCP `ee_pose` 3D RMSE (`mm`), normal contact force shortfall, and grasp-slip divergence timestamp detection.
+   - **Channel 3 — Visual Sim2Real Gap**: Pluggable `PatchFeatureExtractor` protocol (built-in lighting/color/gradient `MultiscalePatchExtractor`, drop-in compatible with DINOv2 patch tokens) producing spatial cosine distance heatmaps.
+3. **Statistical Rigor & CI HTML Reporting**
+   - Exact **Wilson Score 95% Confidence Intervals** (`wilson_ci_95`) for finite-sample real-robot evaluation ($n=20\sim 50$).
+   - **Sim-vs-Real Rank & Linear Correlation** (`compute_sim_real_correlation`: Pearson $r$ & Spearman $\rho$).
+   - Standalone single-file dark-mode HTML diagnostic report (`render_comparison_html`) ready for GitHub Actions CI artifacts.
+
+## Quickstart (Zero Hardware Required)
+
+```bash
+# Install in editable mode
+pip install -e ".[vision,dev]"
+
+# 1. Run instant zero-hardware Sim2Real gap attribution demo (+66.7ms lag + mid-flight grasp slip)
+simdiff demo --work-dir outputs/demo_run
+
+# 2. Validate any SimDiff Trace v1 bundle
+simdiff inspect outputs/demo_run/sim_nominal
+
+# 3. Compare two traces (Sim vs Real, or MuJoCo vs Isaac Lab) and export HTML CI report
+simdiff compare outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
+  --out-json outputs/demo_run/gap_report.json \
+  --out-html outputs/demo_run/gap_report.html
+```
+
+## `SimDiff Trace v1` Bundle Layout
+
+```text
+trace_run_001/
+├── meta.json           # schema_version="simdiff.trace.v1", engine, task_id, T_B_C, physics_params_hash
+├── telemetry.parquet   # Fixed-rate 30 Hz joint/TCP/contact/safety time-series
+├── rgb.mp4             # Third-person calibrated RGB stream
+└── wrist.mp4           # Optional eye-in-hand RGB stream
+```
+
+## Documentation
+
+See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations, 3-channel diagnostic pipeline architecture, and Week 2–6 roadmap hooks (Viser/Rerun Ghost-Arm overlay, CMA-ES Auto-SysID, and Agentic Self-Improving Sim2Real).
