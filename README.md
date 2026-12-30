@@ -12,7 +12,7 @@
 2. **Three-Channel Sim2Real / Sim2Sim Gap Attribution (`simdiff.diagnostics`)**
    - **Channel 1 — Temporal & Action Latency**: Sub-sample parabolic cross-correlation between `qd_obs` trajectories to estimate relative lag in milliseconds (`relative_delay_ms`, positive when `cand` lags `ref`) plus stiction deadzone drift.
    - **Channel 2 — Kinematics, Dynamics & Contact Mechanics**: Per-joint RMSE, joint peak overshoot ratio, Cartesian TCP `ee_pose` 3D RMSE (`mm`), normal contact force shortfall, and grasp-slip divergence timestamp detection.
-   - **Channel 3 — Visual Sim2Real Gap**: Pluggable `PatchFeatureExtractor` protocol (built-in lighting/color/gradient `MultiscalePatchExtractor`, drop-in compatible with DINOv2 patch tokens) producing spatial cosine distance heatmaps.
+   - **Channel 3 — Visual Sim2Real Gap**: Pluggable `PatchFeatureExtractor` protocol (`simdiff.vision`) supporting both the zero-weight CPU `MultiscalePatchExtractor` and optional pretrained **`DINOv2PatchExtractor`** (`[dinov2]` extra, `timm` / `torch.hub` backends, batched CUDA/MPS/CPU inference) producing spatial 8×8 cosine distance heatmaps.
 3. **3D Ghost-Arm Overlay Replay (`simdiff.kinematics`, `simdiff.replay`, optional `[viz]`)**
    - Pure-NumPy analytic forward kinematics (`seeed_b601_rs` built-in preset, `<0.001 mm` vs MuJoCo TCP; automatic TCP + parallel-jaw fallback for arbitrary `robot_id`).
    - Synchronized Rerun multi-panel Blueprint overlaying Reference (cyan) vs Candidate Ghost (orange) 3D arms, TCP/object trails, calibrated camera frustum (`camera_extrinsics_4x4` OpenCV $T_{B,C}$), RGB overlay + 8×8 visual heatmap, per-joint error curves, first divergence marker, normal contact force, and slip/safety events.
@@ -25,8 +25,8 @@
 ## Quickstart (Zero Hardware Required)
 
 ```bash
-# Install in editable mode (add `viz` for Rerun 3D Ghost-Arm replay)
-pip install -e ".[vision,viz,dev]"
+# Install in editable mode (add `viz` for Rerun 3D Ghost-Arm replay, `dinov2` for semantic visual channel)
+pip install -e ".[vision,viz,dinov2,dev]"
 
 # 1. Run instant zero-hardware Sim2Real gap attribution demo (+66.7ms lag + mid-flight grasp slip)
 simdiff demo --work-dir outputs/demo_run
@@ -38,6 +38,11 @@ simdiff inspect outputs/demo_run/sim_nominal
 simdiff compare outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
   --out-json outputs/demo_run/gap_report.json \
   --out-html outputs/demo_run/gap_report.html
+
+# 3b. Compare with pretrained DINOv2 semantic visual channel (CUDA / MPS / CPU auto-detected)
+simdiff compare outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
+  --vision-encoder dinov2 --dinov2-model dinov2_vits14 \
+  --out-html outputs/demo_run/gap_report_dinov2.html
 
 # 4. Export headless 3D Ghost-Arm Rerun recording (.rrd) for local or remote MacBook inspection
 simdiff replay outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
@@ -60,4 +65,4 @@ trace_run_001/
 
 ## Documentation
 
-See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations, 3-channel diagnostic pipeline architecture, and Week 2–6 roadmap hooks, and [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for the Week 2 3D Ghost-Arm replay engineering log.
+See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations and pipeline architecture, [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for the Week 2 3D Ghost-Arm replay log, and [`docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md`](docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md) for the Week 3 DINOv2 semantic visual channel issue & RTX 5090 benchmark log.

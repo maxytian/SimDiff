@@ -22,6 +22,9 @@ class PatchFeatureExtractor(Protocol):
 class MultiscalePatchExtractor:
     """Zero-weight CPU-instant visual patch descriptor (color + Sobel gradient histogram)."""
 
+    name: str = "multiscale"
+    default_shift_threshold: float = 0.08
+
     def extract_grid(self, rgb_uint8: np.ndarray, grid_size: int = 8) -> np.ndarray:
         img = rgb_uint8.astype(np.float32) / 255.0
         h, w, _ = img.shape
@@ -92,6 +95,7 @@ class DynamicsContactGapMetrics(BaseModel):
 class VisualGapMetrics(BaseModel):
     """Channel 3: Frame-aligned visual feature cosine distance & spatial 8x8 heatmap."""
 
+    encoder_name: str = "multiscale"
     evaluated_frames: int
     mean_patch_cosine_dist: float
     max_patch_cosine_dist: float
@@ -293,6 +297,7 @@ def compare_traces(
     *,
     divergence_thresh_mm: float = 15.0,
     feature_extractor: PatchFeatureExtractor | None = None,
+    visual_shift_thresh: float | None = None,
 ) -> GapComparisonReport:
     """Run three-channel SimDiff diagnostics comparing Reference vs Candidate traces."""
     ref = ref_trace if isinstance(ref_trace, LoadedTrace) else load_and_validate_trace(ref_trace)
@@ -402,19 +407,33 @@ def compare_traces(
 
     # Channel 3: Timestamp-Aligned Visual Feature Cosine Distance
     extractor = feature_extractor or MultiscalePatchExtractor()
+    encoder_name = str(getattr(extractor, "name", type(extractor).__name__))
+    eff_visual_thresh = (
+        float(visual_shift_thresh)
+        if visual_shift_thresh is not None
+        else float(getattr(extractor, "default_shift_threshold", 0.08))
+    )
     f_ref, f_cand = _read_aligned_video_frames(ref, cand, t_start, t_end)
     n_vis = min(len(f_ref), len(f_cand))
 
     heatmap = np.zeros((8, 8), dtype=np.float64)
     if n_vis > 0:
-        for k in range(n_vis):
-            e1 = extractor.extract_grid(f_ref[k], grid_size=8)
-            e2 = extractor.extract_grid(f_cand[k], grid_size=8)
-            cos_sim = np.sum(e1 * e2, axis=-1)
-            heatmap += np.clip(1.0 - cos_sim, 0.0, 2.0)
-        heatmap /= n_vis
+        batch_fn = getattr(extractor, "extract_grid_batch", None)
+        if callable(batch_fn):
+            e_ref = np.asarray(batch_fn(f_ref[:n_vis], grid_size=8), dtype=np.float64)
+            e_cand = np.asarray(batch_fn(f_cand[:n_vis], grid_size=8), dtype=np.float64)
+            cos_sim = np.sum(e_ref * e_cand, axis=-1)
+            heatmap = np.mean(np.clip(1.0 - cos_sim, 0.0, 2.0), axis=0)
+        else:
+            for k in range(n_vis):
+                e1 = extractor.extract_grid(f_ref[k], grid_size=8)
+                e2 = extractor.extract_grid(f_cand[k], grid_size=8)
+                cos_sim = np.sum(e1 * e2, axis=-1)
+                heatmap += np.clip(1.0 - cos_sim, 0.0, 2.0)
+            heatmap /= n_vis
 
     visual = VisualGapMetrics(
+        encoder_name=encoder_name,
         evaluated_frames=n_vis,
         mean_patch_cosine_dist=round(float(np.mean(heatmap)), 5),
         max_patch_cosine_dist=round(float(np.max(heatmap)), 5),
@@ -437,7 +456,13 @@ def compare_traces(
         recs.append(
             "Calibrate object_friction / torsional_friction (condim=6) and gripper_kp clamping force."
         )
-    if visual.mean_patch_cosine_dist >= 0.08:
+    eff_max_patch_thresh = getattr(extractor, "default_max_patch_threshold", None)
+    visual_shifted = visual.mean_patch_cosine_dist >= eff_visual_thresh or (
+        visual_shift_thresh is None
+        and eff_max_patch_thresh is not None
+        and visual.max_patch_cosine_dist >= float(eff_max_patch_thresh)
+    )
+    if visual_shifted:
         causes.append("visual_domain_shift")
         recs.append(
             "Verify camera_extrinsics_4x4 alignment and expand lighting/color Domain Randomization."
@@ -569,13 +594,13 @@ def render_comparison_html(report: GapComparisonReport) -> str:
         <div class="lbl">Rot RMSE: {report.dynamics.ee_rot_rmse_deg:.2f}° | Slip Mismatch: {report.dynamics.contact_slip_mismatch}</div>
       </div>
       <div class="card">
-        <div class="lbl">3. Visual Patch Cosine Gap</div>
+        <div class="lbl">3. Visual Patch Cosine Gap ({report.visual.encoder_name})</div>
         <div class="kpi">{report.visual.mean_patch_cosine_dist:.4f}</div>
         <div class="lbl">Max Patch Dist: {report.visual.max_patch_cosine_dist:.4f} ({report.visual.evaluated_frames} frames)</div>
       </div>
     </div>
     <div class="card">
-      <div class="lbl" style="margin-bottom:8px;">Visual Domain Shift 8x8 Spatial Heatmap</div>
+      <div class="lbl" style="margin-bottom:8px;">Visual Domain Shift 8x8 Spatial Heatmap ({report.visual.encoder_name})</div>
       <div style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;">{cells}</div>
     </div>
     <div class="card">

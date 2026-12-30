@@ -24,6 +24,10 @@ vision = [
 viz = [
     "rerun-sdk>=0.20.0",
 ]
+dinov2 = [
+    "torch>=2.2.0",
+    "timm>=1.0.0",
+]
 dev = [
     "pytest>=8.2.0",
     "ruff>=0.6.0",

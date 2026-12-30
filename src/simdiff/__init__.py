@@ -35,10 +35,17 @@ from simdiff.schema import (
     inspect_trace,
     load_and_validate_trace,
 )
+from simdiff.vision import (
+    DINOV2_TIMM_MODEL_MAP,
+    DINOv2PatchExtractor,
+    create_vision_extractor,
+)
 
 __all__ = [
+    "DINOV2_TIMM_MODEL_MAP",
     "SEEED_B601_RS_CHAIN",
     "SIMDIFF_TRACE_SCHEMA_V1",
+    "DINOv2PatchExtractor",
     "DynamicsContactGapMetrics",
     "GapComparisonReport",
     "KinematicChain",
@@ -56,6 +63,7 @@ __all__ = [
     "build_replay_scene",
     "compare_traces",
     "compute_sim_real_correlation",
+    "create_vision_extractor",
     "export_rerun_replay",
     "get_kinematic_chain",
     "inspect_trace",

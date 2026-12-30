@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 from simdiff.diagnostics import compare_traces, render_comparison_html
 from simdiff.replay import export_rerun_replay, serve_rerun_replay, spawn_rerun_replay
 from simdiff.schema import SIMDIFF_TRACE_SCHEMA_V1, inspect_trace
+from simdiff.vision import create_vision_extractor
 
 
 @click.group()
@@ -36,14 +37,55 @@ def cmd_inspect(trace_dir: Path) -> None:
 @click.argument("cand_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--out-json", type=click.Path(dir_okay=False, path_type=Path), default=None)
 @click.option("--out-html", type=click.Path(dir_okay=False, path_type=Path), default=None)
+@click.option(
+    "--vision-encoder",
+    type=click.Choice(["multiscale", "dinov2"], case_sensitive=False),
+    default="multiscale",
+    show_default=True,
+    help="Channel 3 visual patch encoder ('dinov2' requires optional [dinov2] extra).",
+)
+@click.option(
+    "--dinov2-model",
+    default="dinov2_vits14",
+    show_default=True,
+    help="DINOv2 backbone preset or timm model name (used when --vision-encoder=dinov2).",
+)
+@click.option(
+    "--device",
+    type=click.Choice(["auto", "cuda", "mps", "cpu"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Compute device for DINOv2 inference.",
+)
+@click.option(
+    "--dinov2-backend",
+    type=click.Choice(["auto", "timm", "torchhub"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Model loader backend for DINOv2 weights.",
+)
 def cmd_compare(
     ref_dir: Path,
     cand_dir: Path,
     out_json: Path | None,
     out_html: Path | None,
+    vision_encoder: str,
+    dinov2_model: str,
+    device: str,
+    dinov2_backend: str,
 ) -> None:
     """Compare Reference vs Candidate traces across latency, dynamics/contact, and vision."""
-    report = compare_traces(ref_dir, cand_dir)
+    try:
+        extractor = create_vision_extractor(
+            vision_encoder.lower(),  # type: ignore[arg-type]
+            dinov2_model=dinov2_model,
+            device=device.lower(),
+            backend=dinov2_backend.lower(),  # type: ignore[arg-type]
+        )
+        report = compare_traces(ref_dir, cand_dir, feature_extractor=extractor)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     payload = json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -268,6 +310,33 @@ def cmd_demo(work_dir: Path) -> None:
     show_default=True,
     help="JPEG quality for compressed video frames in Rerun.",
 )
+@click.option(
+    "--vision-encoder",
+    type=click.Choice(["multiscale", "dinov2"], case_sensitive=False),
+    default="multiscale",
+    show_default=True,
+    help="Channel 3 visual patch encoder for 8x8 heatmap & attribution.",
+)
+@click.option(
+    "--dinov2-model",
+    default="dinov2_vits14",
+    show_default=True,
+    help="DINOv2 backbone preset or timm model name (used when --vision-encoder=dinov2).",
+)
+@click.option(
+    "--device",
+    type=click.Choice(["auto", "cuda", "mps", "cpu"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Compute device for DINOv2 inference.",
+)
+@click.option(
+    "--dinov2-backend",
+    type=click.Choice(["auto", "timm", "torchhub"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Model loader backend for DINOv2 weights.",
+)
 def cmd_replay(
     ref_dir: Path,
     cand_dir: Path,
@@ -282,21 +351,32 @@ def cmd_replay(
     camera_fovy: float,
     no_video: bool,
     jpeg_quality: int,
+    vision_encoder: str,
+    dinov2_model: str,
+    device: str,
+    dinov2_backend: str,
 ) -> None:
     """3D Ghost-Arm overlay replay comparing Reference vs Candidate traces via Rerun [viz]."""
     active_modes = sum([out_rrd is not None, spawn, serve])
     if active_modes > 1:
         raise click.UsageError("Choose at most one output mode among --out, --spawn, and --serve.")
 
-    common_kwargs = {
-        "divergence_thresh_mm": divergence_thresh_mm,
-        "compensate_delay": compensate_delay,
-        "camera_fovy_deg": camera_fovy,
-        "include_video": not no_video,
-        "jpeg_quality": jpeg_quality,
-    }
-
     try:
+        extractor = create_vision_extractor(
+            vision_encoder.lower(),  # type: ignore[arg-type]
+            dinov2_model=dinov2_model,
+            device=device.lower(),
+            backend=dinov2_backend.lower(),  # type: ignore[arg-type]
+        )
+        common_kwargs = {
+            "divergence_thresh_mm": divergence_thresh_mm,
+            "compensate_delay": compensate_delay,
+            "camera_fovy_deg": camera_fovy,
+            "include_video": not no_video,
+            "jpeg_quality": jpeg_quality,
+            "feature_extractor": extractor,
+        }
+
         if spawn:
             result = spawn_rerun_replay(ref_dir, cand_dir, **common_kwargs)
             click.echo(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False))

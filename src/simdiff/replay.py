@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from simdiff.diagnostics import GapComparisonReport, compare_traces
+from simdiff.diagnostics import GapComparisonReport, PatchFeatureExtractor, compare_traces
 from simdiff.kinematics import (
     KinematicChain,
     get_kinematic_chain,
@@ -112,6 +112,7 @@ class ReplayExportResult:
     has_articulated_fk: bool
     has_video: bool
     video_frames_logged: int
+    visual_encoder: str
     compensated_delay_ms: float
     mean_joint_rmse_rad: float
     ee_pos_rmse_mm: float
@@ -209,6 +210,7 @@ def build_replay_scene(
     *,
     divergence_thresh_mm: float = 15.0,
     compensate_delay: bool = False,
+    feature_extractor: PatchFeatureExtractor | None = None,
     report: GapComparisonReport | None = None,
 ) -> ReplaySceneData:
     """Build a unified-timeline, engine-agnostic 3D Ghost-Arm scene dataset."""
@@ -219,7 +221,12 @@ def build_replay_scene(
     cmp_report = (
         report
         if report is not None
-        else compare_traces(ref, cand, divergence_thresh_mm=divergence_thresh_mm)
+        else compare_traces(
+            ref,
+            cand,
+            divergence_thresh_mm=divergence_thresh_mm,
+            feature_extractor=feature_extractor,
+        )
     )
 
     cand_shift_s = (
@@ -537,7 +544,7 @@ def _build_summary_markdown(scene: ReplaySceneData) -> str:
         f"| Ch2 TCP Rot RMSE | `{rep.dynamics.ee_rot_rmse_deg:.2f} deg` | `{float(np.sqrt(np.mean(scene.ee_rot_err_deg**2))):.2f} deg` |\n"
         f"| First Divergence (> {scene.divergence_thresh_mm:.0f} mm) | `{rep.dynamics.first_divergence_time_s}` | {div_str} |\n"
         f"| Contact / Slip Mismatch | `{rep.dynamics.contact_slip_mismatch}` | onset {slip_str} |\n"
-        f"| Ch3 Visual Cosine Dist | `{rep.visual.mean_patch_cosine_dist:.4f}` (max `{rep.visual.max_patch_cosine_dist:.4f}`) | `{rep.visual.evaluated_frames} frames` |\n\n"
+        f"| Ch3 Visual Cosine Dist (`{rep.visual.encoder_name}`) | `{rep.visual.mean_patch_cosine_dist:.4f}` (max `{rep.visual.max_patch_cosine_dist:.4f}`) | `{rep.visual.evaluated_frames} frames` |\n\n"
         f"## Attributed Root Causes\n{causes_md}\n\n"
         f"## Recommended Auto-SysID & DR Patches\n{patches_md}\n"
     )
@@ -1001,6 +1008,7 @@ def export_rerun_replay(
     camera_fovy_deg: float = 45.0,
     include_video: bool = True,
     jpeg_quality: int = 85,
+    feature_extractor: PatchFeatureExtractor | None = None,
 ) -> ReplayExportResult:
     """Headless offline export of a 3D Ghost-Arm comparison into a portable ``.rrd`` file."""
     rr, rrb = _import_rerun()
@@ -1009,6 +1017,7 @@ def export_rerun_replay(
         cand_trace,
         divergence_thresh_mm=divergence_thresh_mm,
         compensate_delay=compensate_delay,
+        feature_extractor=feature_extractor,
     )
     out_path = Path(out_rrd).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1042,6 +1051,7 @@ def export_rerun_replay(
         has_articulated_fk=scene.kinematic_chain is not None,
         has_video=has_video,
         video_frames_logged=video_logged,
+        visual_encoder=scene.report.visual.encoder_name,
         compensated_delay_ms=round(scene.cand_time_shift_s * 1000.0, 2),
         mean_joint_rmse_rad=round(float(np.mean(np.sqrt(np.mean(scene.joint_err_rad**2, axis=0)))), 5),
         ee_pos_rmse_mm=round(float(np.sqrt(np.mean(scene.ee_pos_err_mm**2))), 3),
@@ -1061,6 +1071,7 @@ def spawn_rerun_replay(
     camera_fovy_deg: float = 45.0,
     include_video: bool = True,
     jpeg_quality: int = 85,
+    feature_extractor: PatchFeatureExtractor | None = None,
 ) -> ReplayExportResult:
     """Stream Ghost-Arm replay directly into a local Rerun desktop viewer."""
     rr, rrb = _import_rerun()
@@ -1069,6 +1080,7 @@ def spawn_rerun_replay(
         cand_trace,
         divergence_thresh_mm=divergence_thresh_mm,
         compensate_delay=compensate_delay,
+        feature_extractor=feature_extractor,
     )
     app_id = f"simdiff_replay_{scene.ref.meta.run_id}_vs_{scene.cand.meta.run_id}"
     rec = rr.RecordingStream(app_id)
@@ -1094,6 +1106,7 @@ def spawn_rerun_replay(
         has_articulated_fk=scene.kinematic_chain is not None,
         has_video=has_video,
         video_frames_logged=video_logged,
+        visual_encoder=scene.report.visual.encoder_name,
         compensated_delay_ms=round(scene.cand_time_shift_s * 1000.0, 2),
         mean_joint_rmse_rad=round(float(np.mean(np.sqrt(np.mean(scene.joint_err_rad**2, axis=0)))), 5),
         ee_pos_rmse_mm=round(float(np.sqrt(np.mean(scene.ee_pos_err_mm**2))), 3),
@@ -1117,6 +1130,7 @@ def serve_rerun_replay(
     camera_fovy_deg: float = 45.0,
     include_video: bool = True,
     jpeg_quality: int = 85,
+    feature_extractor: PatchFeatureExtractor | None = None,
 ) -> tuple[ReplayExportResult, str, Any]:
     """Host headless Rerun gRPC + Web Viewer for remote inspection (e.g. MacBook Air -> 5090).
 
@@ -1128,6 +1142,7 @@ def serve_rerun_replay(
         cand_trace,
         divergence_thresh_mm=divergence_thresh_mm,
         compensate_delay=compensate_delay,
+        feature_extractor=feature_extractor,
     )
     app_id = f"simdiff_replay_{scene.ref.meta.run_id}_vs_{scene.cand.meta.run_id}"
     rec = rr.RecordingStream(app_id)
@@ -1161,6 +1176,7 @@ def serve_rerun_replay(
         has_articulated_fk=scene.kinematic_chain is not None,
         has_video=has_video,
         video_frames_logged=video_logged,
+        visual_encoder=scene.report.visual.encoder_name,
         compensated_delay_ms=round(scene.cand_time_shift_s * 1000.0, 2),
         mean_joint_rmse_rad=round(float(np.mean(np.sqrt(np.mean(scene.joint_err_rad**2, axis=0)))), 5),
         ee_pos_rmse_mm=round(float(np.sqrt(np.mean(scene.ee_pos_err_mm**2))), 3),
