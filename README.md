@@ -4,7 +4,7 @@
 
 > **Positioning**: Inspired by Google's `mjlab` philosophy—zero bespoke C++ simulator lock-in, single-file reproducible telemetry bundles, and instant zero-hardware CLI diagnostics (`simdiff demo`).
 
-## Core Capabilities (v0.1.0 — Week 1 Foundation)
+## Core Capabilities
 
 1. **`SimDiff Trace v1` Contract & Strict Schema Validator (`simdiff.schema`)**
    - Engine-agnostic telemetry verification across MuJoCo, Isaac Lab, and physical hardware (e.g., Seeed B601-RS + Orbbec Gemini 2).
@@ -73,6 +73,13 @@ trace_run_001/
 └── wrist.mp4           # Optional eye-in-hand RGB stream
 ```
 
-## Documentation
+## Development & Testing
 
-See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations and pipeline architecture, [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for Week 2 3D Ghost-Arm replay, [`docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md`](docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md) for Week 3 DINOv2 benchmarking, and [`docs/ISSUE_W3_BATCH_SIM2SIM_BENCHMARK_REPORT.md`](docs/ISSUE_W3_BATCH_SIM2SIM_BENCHMARK_REPORT.md) for Week 3 Cross-Engine batch & Sim-Real benchmark reporting.
+```bash
+# Core zero-GPU / zero-simulator verification
+pip install -e ".[dev]"
+ruff check src tests
+pytest -v
+```
+
+Licensed under the [Apache-2.0 License](LICENSE).
