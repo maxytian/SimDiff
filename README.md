@@ -17,10 +17,9 @@
    - Pure-NumPy analytic forward kinematics (`seeed_b601_rs` built-in preset, `<0.001 mm` vs MuJoCo TCP; automatic TCP + parallel-jaw fallback for arbitrary `robot_id`).
    - Synchronized Rerun multi-panel Blueprint overlaying Reference (cyan) vs Candidate Ghost (orange) 3D arms, TCP/object trails, calibrated camera frustum (`camera_extrinsics_4x4` OpenCV $T_{B,C}$), RGB overlay + 8×8 visual heatmap, per-joint error curves, first divergence marker, normal contact force, and slip/safety events.
    - Supports headless `.rrd` export (`--out`), local desktop viewer (`--spawn`), remote headless Web Viewer (`--serve`), and `--compensate-delay` to visually isolate residual dynamics/contact gaps.
-4. **Statistical Rigor & CI HTML Reporting**
-   - Exact **Wilson Score 95% Confidence Intervals** (`wilson_ci_95`) for finite-sample real-robot evaluation ($n=20\sim 50$).
-   - **Sim-vs-Real Rank & Linear Correlation** (`compute_sim_real_correlation`: Pearson $r$ & Spearman $\rho$).
-   - Standalone single-file dark-mode HTML diagnostic report (`render_comparison_html`) ready for GitHub Actions CI artifacts.
+4. **Cross-Engine Sim2Sim Batch Aggregation & Statistical Benchmark Reports (`simdiff.batch`)**
+   - **`simdiff compare-batch`**: Pairs multi-episode trace folders or manifests (e.g. MuJoCo vs Isaac Lab, or Sim vs Real across `in_dist` / `ood` splits), computes Wilson 95% CIs, outcome agreement & confusion matrix, mean/median/P95 error distributions, root-cause frequency ranking, aggregated 8×8 visual heatmap, and Top-K worst cases with ready-to-run `simdiff replay` commands in a zero-CDN standalone HTML report.
+   - **`simdiff eval-report`**: Computes exact **Wilson Score 95% Confidence Intervals** (`wilson_ci_95`) for controlled real-robot ablations and **Sim-vs-Real Correlation** (`compute_sim_real_correlation`: Pearson $r$ & Spearman $\rho$) with inline SVG 2D-CI scatter plots and ablation bar charts.
 
 ## Quickstart (Zero Hardware Required)
 
@@ -51,6 +50,17 @@ simdiff replay outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
 # 5. Shift candidate by estimated Ch1 delay to verify residual contact/dynamics gap
 simdiff replay outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
   --compensate-delay --out outputs/demo_run/ghost_delay_aligned.rrd
+
+# 6. Cross-Engine Sim2Sim batch comparison (e.g. MuJoCo vs Isaac Lab directories or --manifest)
+simdiff compare-batch traces/mujoco_batch traces/isaac_lab_batch \
+  --vision-encoder dinov2 \
+  --out-json traces/s2s_batch_report.json \
+  --out-html traces/s2s_batch_report.html
+
+# 7. Multi-checkpoint Sim-Real correlation scatter & Wilson 95% CI ablation HTML report
+simdiff eval-report eval_summary.json \
+  --out-json outputs/eval_report.json \
+  --out-html outputs/eval_report.html
 ```
 
 ## `SimDiff Trace v1` Bundle Layout
@@ -65,4 +75,4 @@ trace_run_001/
 
 ## Documentation
 
-See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations and pipeline architecture, [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for the Week 2 3D Ghost-Arm replay log, and [`docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md`](docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md) for the Week 3 DINOv2 semantic visual channel issue & RTX 5090 benchmark log.
+See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations and pipeline architecture, [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for Week 2 3D Ghost-Arm replay, [`docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md`](docs/ISSUE_W3_DINOV2_VISUAL_CHANNEL.md) for Week 3 DINOv2 benchmarking, and [`docs/ISSUE_W3_BATCH_SIM2SIM_BENCHMARK_REPORT.md`](docs/ISSUE_W3_BATCH_SIM2SIM_BENCHMARK_REPORT.md) for Week 3 Cross-Engine batch & Sim-Real benchmark reporting.

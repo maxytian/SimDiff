@@ -13,6 +13,15 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from simdiff.batch import (
+    EvalBenchmarkInput,
+    build_eval_benchmark_report,
+    compare_trace_batches,
+    compare_trace_pairs,
+    load_trace_pair_manifest,
+    render_batch_comparison_html,
+    render_eval_benchmark_html,
+)
 from simdiff.diagnostics import compare_traces, render_comparison_html
 from simdiff.replay import export_rerun_replay, serve_rerun_replay, spawn_rerun_replay
 from simdiff.schema import SIMDIFF_TRACE_SCHEMA_V1, inspect_trace
@@ -421,6 +430,165 @@ def cmd_replay(
         )
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+@main.command("compare-batch")
+@click.argument(
+    "ref_root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    required=False,
+    default=None,
+)
+@click.argument(
+    "cand_root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    required=False,
+    default=None,
+)
+@click.option(
+    "--manifest",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="JSON manifest listing explicit ref/cand trace pairs (alternative to REF_ROOT CAND_ROOT).",
+)
+@click.option(
+    "--match-by",
+    type=click.Choice(["auto", "name", "order"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Pairing strategy when comparing two batch directories.",
+)
+@click.option("--batch-name", type=str, default=None, help="Report title / batch identifier.")
+@click.option(
+    "--top-k",
+    type=int,
+    default=5,
+    show_default=True,
+    help="Number of worst-case episodes highlighted in triage table.",
+)
+@click.option(
+    "--divergence-thresh-mm",
+    type=float,
+    default=15.0,
+    show_default=True,
+    help="Cartesian TCP divergence threshold in mm.",
+)
+@click.option(
+    "--vision-encoder",
+    type=click.Choice(["multiscale", "dinov2"], case_sensitive=False),
+    default="multiscale",
+    show_default=True,
+    help="Channel 3 visual patch encoder ('dinov2' requires optional [dinov2] extra).",
+)
+@click.option(
+    "--dinov2-model",
+    default="dinov2_vits14",
+    show_default=True,
+    help="DINOv2 backbone preset or timm model name (used when --vision-encoder=dinov2).",
+)
+@click.option(
+    "--device",
+    type=click.Choice(["auto", "cuda", "mps", "cpu"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Compute device for DINOv2 inference.",
+)
+@click.option(
+    "--dinov2-backend",
+    type=click.Choice(["auto", "timm", "torchhub"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Model loader backend for DINOv2 weights.",
+)
+@click.option("--out-json", type=click.Path(dir_okay=False, path_type=Path), default=None)
+@click.option("--out-html", type=click.Path(dir_okay=False, path_type=Path), default=None)
+def cmd_compare_batch(
+    ref_root: Path | None,
+    cand_root: Path | None,
+    manifest: Path | None,
+    match_by: str,
+    batch_name: str | None,
+    top_k: int,
+    divergence_thresh_mm: float,
+    vision_encoder: str,
+    dinov2_model: str,
+    device: str,
+    dinov2_backend: str,
+    out_json: Path | None,
+    out_html: Path | None,
+) -> None:
+    """Aggregate multi-episode Cross-Engine Sim2Sim or Sim2Real gap diagnostics."""
+    using_dirs = ref_root is not None or cand_root is not None
+    if manifest is not None and using_dirs:
+        raise click.UsageError("Provide either REF_ROOT CAND_ROOT or --manifest, not both.")
+    if manifest is None and (ref_root is None or cand_root is None):
+        raise click.UsageError("Provide both REF_ROOT and CAND_ROOT, or pass --manifest FILE.")
+
+    try:
+        extractor = create_vision_extractor(
+            vision_encoder.lower(),  # type: ignore[arg-type]
+            dinov2_model=dinov2_model,
+            device=device.lower(),
+            backend=dinov2_backend.lower(),  # type: ignore[arg-type]
+        )
+        if manifest is not None:
+            pairs = load_trace_pair_manifest(manifest)
+            report = compare_trace_pairs(
+                pairs,
+                batch_name=batch_name or manifest.stem,
+                pairing_mode="manifest",
+                divergence_thresh_mm=divergence_thresh_mm,
+                feature_extractor=extractor,
+                top_k_worst=top_k,
+            )
+        else:
+            assert ref_root is not None and cand_root is not None
+            report = compare_trace_batches(
+                ref_root,
+                cand_root,
+                match_by=match_by.lower(),  # type: ignore[arg-type]
+                batch_name=batch_name,
+                divergence_thresh_mm=divergence_thresh_mm,
+                feature_extractor=extractor,
+                top_k_worst=top_k,
+            )
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    payload = json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(payload, encoding="utf-8")
+    if out_html is not None:
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        out_html.write_text(render_batch_comparison_html(report), encoding="utf-8")
+    click.echo(payload)
+
+
+@main.command("eval-report")
+@click.argument("input_json", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--out-json", type=click.Path(dir_okay=False, path_type=Path), default=None)
+@click.option("--out-html", type=click.Path(dir_okay=False, path_type=Path), default=None)
+def cmd_eval_report(
+    input_json: Path,
+    out_json: Path | None,
+    out_html: Path | None,
+) -> None:
+    """Compute Wilson 95% CI ablation & Sim-Real correlation (Pearson r / Spearman rho) report."""
+    try:
+        spec = EvalBenchmarkInput.model_validate_json(input_json.read_text(encoding="utf-8"))
+        report = build_eval_benchmark_report(spec)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    payload = json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(payload, encoding="utf-8")
+    if out_html is not None:
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        out_html.write_text(render_eval_benchmark_html(report), encoding="utf-8")
+    click.echo(payload)
 
 
 if __name__ == "__main__":
