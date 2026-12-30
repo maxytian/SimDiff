@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
+import time
 from pathlib import Path
 
 import click
@@ -12,6 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from simdiff.diagnostics import compare_traces, render_comparison_html
+from simdiff.replay import export_rerun_replay, serve_rerun_replay, spawn_rerun_replay
 from simdiff.schema import SIMDIFF_TRACE_SCHEMA_V1, inspect_trace
 
 
@@ -77,10 +80,11 @@ def _write_synthetic_demo_trace(
         q_obs[k] = q_cmd[src_k]
     qd_obs = np.gradient(q_obs, 1.0 / hz, axis=0).astype(np.float32)
 
+    ts_eff = np.maximum(0.0, ts - delay_steps / hz)
     ee_pose = np.zeros((n_steps, 7), dtype=np.float32)
-    ee_pose[:, 0] = 0.31 + 0.04 * np.sin(2.0 * math.pi * 0.45 * (ts - delay_steps / hz))
-    ee_pose[:, 1] = -0.12 + 0.26 * (ts / ts[-1])
-    ee_pose[:, 2] = 0.05 + 0.11 * np.sin(math.pi * (ts / ts[-1]))
+    ee_pose[:, 0] = 0.31 + 0.04 * np.sin(2.0 * math.pi * 0.45 * ts_eff)
+    ee_pose[:, 1] = -0.12 + 0.26 * (ts_eff / ts[-1])
+    ee_pose[:, 2] = 0.05 + 0.11 * np.sin(math.pi * (ts_eff / ts[-1]))
     ee_pose[:, 3] = 1.0
 
     obj_pose = ee_pose.copy()
@@ -201,6 +205,142 @@ def cmd_demo(work_dir: Path) -> None:
     html_path.write_text(render_comparison_html(report), encoding="utf-8")
     click.echo(json.dumps(report.model_dump(), indent=2, ensure_ascii=False))
     click.echo(f"\n[SimDiff] HTML CI report written to: {html_path.resolve()}")
+
+
+@main.command("replay")
+@click.argument("ref_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("cand_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option(
+    "--out",
+    "-o",
+    "out_rrd",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Export portable headless Rerun .rrd file (default mode if --spawn/--serve unset).",
+)
+@click.option(
+    "--spawn",
+    is_flag=True,
+    default=False,
+    help="Launch local Rerun desktop viewer directly.",
+)
+@click.option(
+    "--serve",
+    is_flag=True,
+    default=False,
+    help="Host headless Rerun gRPC + Web Viewer for remote browser inspection.",
+)
+@click.option("--bind-ip", default="127.0.0.1", show_default=True, help="Bind IP for --serve.")
+@click.option("--web-port", type=int, default=9090, show_default=True, help="Web UI port (--serve).")
+@click.option(
+    "--grpc-port", type=int, default=9876, show_default=True, help="gRPC data port (--serve)."
+)
+@click.option(
+    "--compensate-delay",
+    is_flag=True,
+    default=False,
+    help="Shift candidate timeline by -relative_delay_ms to isolate residual dynamics/contact gaps.",
+)
+@click.option(
+    "--divergence-thresh-mm",
+    type=float,
+    default=15.0,
+    show_default=True,
+    help="Cartesian TCP divergence threshold in mm.",
+)
+@click.option(
+    "--camera-fovy",
+    type=float,
+    default=45.0,
+    show_default=True,
+    help="Vertical camera FOV [deg] for 3D Pinhole frustum visualization.",
+)
+@click.option(
+    "--no-video",
+    is_flag=True,
+    default=False,
+    help="Skip RGB video frame encoding for an ultra-lightweight .rrd.",
+)
+@click.option(
+    "--jpeg-quality",
+    type=click.IntRange(10, 100),
+    default=85,
+    show_default=True,
+    help="JPEG quality for compressed video frames in Rerun.",
+)
+def cmd_replay(
+    ref_dir: Path,
+    cand_dir: Path,
+    out_rrd: Path | None,
+    spawn: bool,
+    serve: bool,
+    bind_ip: str,
+    web_port: int,
+    grpc_port: int,
+    compensate_delay: bool,
+    divergence_thresh_mm: float,
+    camera_fovy: float,
+    no_video: bool,
+    jpeg_quality: int,
+) -> None:
+    """3D Ghost-Arm overlay replay comparing Reference vs Candidate traces via Rerun [viz]."""
+    active_modes = sum([out_rrd is not None, spawn, serve])
+    if active_modes > 1:
+        raise click.UsageError("Choose at most one output mode among --out, --spawn, and --serve.")
+
+    common_kwargs = {
+        "divergence_thresh_mm": divergence_thresh_mm,
+        "compensate_delay": compensate_delay,
+        "camera_fovy_deg": camera_fovy,
+        "include_video": not no_video,
+        "jpeg_quality": jpeg_quality,
+    }
+
+    try:
+        if spawn:
+            result = spawn_rerun_replay(ref_dir, cand_dir, **common_kwargs)
+            click.echo(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False))
+            return
+
+        if serve:
+            result, viewer_url, rec = serve_rerun_replay(
+                ref_dir,
+                cand_dir,
+                bind_ip=bind_ip,
+                web_port=web_port,
+                grpc_port=grpc_port,
+                open_browser=False,
+                **common_kwargs,
+            )
+            click.echo(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False))
+            click.echo(f"\n[SimDiff] Rerun Web Viewer listening at: {viewer_url}")
+            click.echo(
+                f"[SimDiff] Remote SSH tunnel hint: "
+                f"ssh -L {web_port}:127.0.0.1:{web_port} -L {grpc_port}:127.0.0.1:{grpc_port} <host>"
+            )
+            click.echo("[SimDiff] Press Ctrl+C to stop serving.")
+            try:
+                while True:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                click.echo("\n[SimDiff] Stopping Rerun server.")
+            finally:
+                rec.disconnect()
+            return
+
+        target_rrd = (
+            out_rrd
+            if out_rrd is not None
+            else cand_dir.resolve().parent / f"{ref_dir.resolve().name}_vs_{cand_dir.resolve().name}_ghost.rrd"
+        )
+        result = export_rerun_replay(ref_dir, cand_dir, target_rrd, **common_kwargs)
+        click.echo(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False))
+        click.echo(
+            f"\n[SimDiff] Ghost-Arm .rrd written to: {result.output_path} "
+            f"({result.output_bytes} bytes). Open locally with: rerun {result.output_path}"
+        )
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 if __name__ == "__main__":

@@ -13,7 +13,11 @@
    - **Channel 1 — Temporal & Action Latency**: Sub-sample parabolic cross-correlation between `qd_obs` trajectories to estimate relative lag in milliseconds (`relative_delay_ms`, positive when `cand` lags `ref`) plus stiction deadzone drift.
    - **Channel 2 — Kinematics, Dynamics & Contact Mechanics**: Per-joint RMSE, joint peak overshoot ratio, Cartesian TCP `ee_pose` 3D RMSE (`mm`), normal contact force shortfall, and grasp-slip divergence timestamp detection.
    - **Channel 3 — Visual Sim2Real Gap**: Pluggable `PatchFeatureExtractor` protocol (built-in lighting/color/gradient `MultiscalePatchExtractor`, drop-in compatible with DINOv2 patch tokens) producing spatial cosine distance heatmaps.
-3. **Statistical Rigor & CI HTML Reporting**
+3. **3D Ghost-Arm Overlay Replay (`simdiff.kinematics`, `simdiff.replay`, optional `[viz]`)**
+   - Pure-NumPy analytic forward kinematics (`seeed_b601_rs` built-in preset, `<0.001 mm` vs MuJoCo TCP; automatic TCP + parallel-jaw fallback for arbitrary `robot_id`).
+   - Synchronized Rerun multi-panel Blueprint overlaying Reference (cyan) vs Candidate Ghost (orange) 3D arms, TCP/object trails, calibrated camera frustum (`camera_extrinsics_4x4` OpenCV $T_{B,C}$), RGB overlay + 8×8 visual heatmap, per-joint error curves, first divergence marker, normal contact force, and slip/safety events.
+   - Supports headless `.rrd` export (`--out`), local desktop viewer (`--spawn`), remote headless Web Viewer (`--serve`), and `--compensate-delay` to visually isolate residual dynamics/contact gaps.
+4. **Statistical Rigor & CI HTML Reporting**
    - Exact **Wilson Score 95% Confidence Intervals** (`wilson_ci_95`) for finite-sample real-robot evaluation ($n=20\sim 50$).
    - **Sim-vs-Real Rank & Linear Correlation** (`compute_sim_real_correlation`: Pearson $r$ & Spearman $\rho$).
    - Standalone single-file dark-mode HTML diagnostic report (`render_comparison_html`) ready for GitHub Actions CI artifacts.
@@ -21,8 +25,8 @@
 ## Quickstart (Zero Hardware Required)
 
 ```bash
-# Install in editable mode
-pip install -e ".[vision,dev]"
+# Install in editable mode (add `viz` for Rerun 3D Ghost-Arm replay)
+pip install -e ".[vision,viz,dev]"
 
 # 1. Run instant zero-hardware Sim2Real gap attribution demo (+66.7ms lag + mid-flight grasp slip)
 simdiff demo --work-dir outputs/demo_run
@@ -34,6 +38,14 @@ simdiff inspect outputs/demo_run/sim_nominal
 simdiff compare outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
   --out-json outputs/demo_run/gap_report.json \
   --out-html outputs/demo_run/gap_report.html
+
+# 4. Export headless 3D Ghost-Arm Rerun recording (.rrd) for local or remote MacBook inspection
+simdiff replay outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
+  --out outputs/demo_run/ghost_replay.rrd
+
+# 5. Shift candidate by estimated Ch1 delay to verify residual contact/dynamics gap
+simdiff replay outputs/demo_run/sim_nominal outputs/demo_run/real_rollout_slip \
+  --compensate-delay --out outputs/demo_run/ghost_delay_aligned.rrd
 ```
 
 ## `SimDiff Trace v1` Bundle Layout
@@ -48,4 +60,4 @@ trace_run_001/
 
 ## Documentation
 
-See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations, 3-channel diagnostic pipeline architecture, and Week 2–6 roadmap hooks (Viser/Rerun Ghost-Arm overlay, CMA-ES Auto-SysID, and Agentic Self-Improving Sim2Real).
+See [`docs/ARCHITECTURE_AND_DEV_GUIDE.md`](docs/ARCHITECTURE_AND_DEV_GUIDE.md) for the mathematical formulations, 3-channel diagnostic pipeline architecture, and Week 2–6 roadmap hooks, and [`docs/DEVLOG_W2_GHOST_ARM_REPLAY.md`](docs/DEVLOG_W2_GHOST_ARM_REPLAY.md) for the Week 2 3D Ghost-Arm replay engineering log.
